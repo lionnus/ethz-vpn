@@ -112,7 +112,9 @@ struct StatusCard: View {
             if case .disconnecting = vpn.state { return "Disconnecting" }
             return "Connecting"
         case .disconnected: return "Not connected"
-        case .failed:       return "Connection failed"
+        case .failed:
+            if vpn.lastFailure?.kind == .connectionLost { return "Connection lost" }
+            return "Connection failed"
         }
     }
 

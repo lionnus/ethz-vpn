@@ -2,6 +2,7 @@ import AppKit
 import Darwin
 import Foundation
 import LocalAuthentication
+import Network
 import Observation
 import os
 import UserNotifications
@@ -21,6 +22,33 @@ enum VPNState {
     }
 }
 
+/// Why the last connection attempt or session ended, worded for the user.
+struct VPNFailure {
+    enum Kind {
+        /// Could not establish a session.
+        case connectFailed
+        /// An established session dropped (network change, sleep, server ended it).
+        case connectionLost
+    }
+    enum Cause {
+        case network, credentials, otpSecret, helper, server, other
+    }
+
+    let kind: Kind
+    let cause: Cause
+    let message: String
+
+    var title: String {
+        switch kind {
+        case .connectFailed:  return "Could not connect to ETHZ VPN"
+        case .connectionLost: return "ETHZ VPN connection lost"
+        }
+    }
+
+    /// Only credential and secret problems are fixed by editing the profile.
+    var profileIsAtFault: Bool { cause == .credentials || cause == .otpSecret }
+}
+
 enum AppConstants {
     static let appName       = "ETHZ VPN"
     static let defaultRealm  = "student-net"
@@ -31,21 +59,31 @@ enum AppConstants {
     static let shared = VPNController()
 
     private(set) var state: VPNState = .disconnected
-    private(set) var lastError: String?
+    private(set) var lastFailure: VPNFailure?
+    var lastError: String? { lastFailure?.message }
     private(set) var log: [String] = []
     private(set) var connectedSince: Date?
     var onStateChange: ((VPNState) -> Void)?
-    var onError: ((String) -> Void)?
+    var onError: ((VPNFailure) -> Void)?
 
     private var statusTimer: Timer?
     private var process: Process?
     private var pendingOutput = Data()
+    /// Index into `log` where the established session starts; nil while not yet connected.
+    private var sessionLogStart: Int?
+    private let pathMonitor = NWPathMonitor()
+    /// Whether macOS currently reports any usable network path.
+    private var networkAvailable = true
     private static let logger = Logger(subsystem: "com.dcamenisch.ethz-vpn-menubar", category: "vpn")
     private static let connectTimeout: TimeInterval = 60
     private static let connectedMarkers = ["Configured as ", "Connected as ", "ESP session established", "DTLS connected"]
 
     private init() {
         if isOpenconnectRunning() { state = .connected(ip: vpnIP() ?? ""); connectedSince = Date() }
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            DispatchQueue.main.async { self?.networkAvailable = path.status == .satisfied }
+        }
+        pathMonitor.start(queue: .global(qos: .utility))
         startPolling()
     }
 
@@ -58,14 +96,14 @@ enum AppConstants {
             return
         }
         ProfileStore.shared.activeProfileID = target.id
-        lastError = nil
+        lastFailure = nil
         setState(.connecting)
         SecretVault.authenticate(reason: "connect to the ETH VPN as \(target.username)") { [weak self] result in
             switch result {
             case .success(let context): self?.start(target, context: context)
             case .failure(let error as LAError) where [.userCancel, .appCancel, .systemCancel].contains(error.code):
                 self?.setState(.disconnected)
-            case .failure(let error): self?.fail(error.localizedDescription)
+            case .failure(let error): self?.fail(.other, error.localizedDescription)
             }
         }
     }
@@ -73,11 +111,11 @@ enum AppConstants {
     private func start(_ target: VPNProfile, context: LAContext) {
         let secrets: (password: String, token: String)?
         do { secrets = try ProfileStore.shared.secrets(for: target, context: context) } catch {
-            fail(error.localizedDescription)
+            fail(.other, error.localizedDescription)
             return
         }
         guard let (password, token) = secrets else {
-            fail("No password or OTP secret is saved for “\(target.displayName)”. Edit the profile and enter them again.")
+            fail(.credentials, "No password or OTP secret is saved for “\(target.displayName)”. Edit the profile and enter them again.")
             return
         }
         if PrivilegedHelper.isInstalled() {
@@ -87,7 +125,7 @@ enum AppConstants {
         PrivilegedHelper.install { [weak self] result in
             switch result {
             case .success: self?.launch(target, password: password, token: token)
-            case .failure(let error): self?.fail(error.localizedDescription)
+            case .failure(let error): self?.fail(.helper, error.localizedDescription)
             }
         }
     }
@@ -122,6 +160,7 @@ enum AppConstants {
         proc.standardError = output
         log = ["Connecting [\(profile.displayName)] \(profile.username)@\(profile.realm).ethz.ch to \(profile.server)"]
         pendingOutput = Data()
+        sessionLogStart = nil
 
         output.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
@@ -139,7 +178,7 @@ enum AppConstants {
         do {
             try proc.run()
         } catch {
-            fail("Could not start the VPN helper: \(error.localizedDescription)")
+            fail(.helper, "Could not start the VPN helper: \(error.localizedDescription)")
             return
         }
         process = proc
@@ -150,7 +189,11 @@ enum AppConstants {
             guard let self, self.process === proc, case .connecting = self.state else { return }
             self.process = nil
             self.stopHelper {}
-            self.fail("Timed out after \(Int(Self.connectTimeout)) seconds without a connection to \(profile.server).")
+            if self.networkAvailable {
+                self.fail(.network, "Timed out after \(Int(Self.connectTimeout)) seconds without a connection to \(profile.server). The network may be slow or blocking VPN traffic.")
+            } else {
+                self.fail(.network, "No internet connection. Connect to a network and try again.")
+            }
         }
     }
 
@@ -164,8 +207,13 @@ enum AppConstants {
             guard !line.isEmpty else { continue }
             log.append(line)
             Self.logger.info("\(line, privacy: .public)")
-            if log.count > 300 { log.removeFirst(log.count - 300) }
+            if log.count > 300 {
+                let drop = log.count - 300
+                log.removeFirst(drop)
+                sessionLogStart = sessionLogStart.map { max(0, $0 - drop) }
+            }
             if case .connecting = state, Self.connectedMarkers.contains(where: line.contains) {
+                sessionLogStart = log.count - 1
                 setState(.connected(ip: vpnIP() ?? ""))
             }
         }
@@ -176,21 +224,31 @@ enum AppConstants {
         process = nil
         if let tail = String(data: pendingOutput, encoding: .utf8), !tail.isEmpty { log.append(tail) }
         let wasConnecting = { if case .connecting = state { return true }; return false }()
-        if wasConnecting || proc.terminationStatus != 0 {
-            fail(ConnectionDiagnosis.message(status: proc.terminationStatus, log: log, server: server))
+        if wasConnecting {
+            report(ConnectionDiagnosis.connectFailure(status: proc.terminationStatus, log: log,
+                                                      server: server, networkAvailable: networkAvailable))
+        } else if case .connected = state, proc.terminationStatus != 0 {
+            let session = Array(log[(sessionLogStart ?? 0)...])
+            report(ConnectionDiagnosis.sessionLost(status: proc.terminationStatus, log: session,
+                                                   server: server, networkAvailable: networkAvailable))
         } else {
             setState(.disconnected)
             postNotification(body: "VPN connection closed.")
         }
     }
 
-    private func fail(_ message: String) {
-        lastError = message
-        log.append("Error: \(message)")
-        Self.logger.error("\(message, privacy: .public)")
+    private func fail(_ cause: VPNFailure.Cause, _ message: String) {
+        report(VPNFailure(kind: .connectFailed, cause: cause, message: message))
+    }
+
+    private func report(_ failure: VPNFailure) {
+        lastFailure = failure
+        sessionLogStart = nil
+        log.append("Error: \(failure.message)")
+        Self.logger.error("\(failure.message, privacy: .public)")
         setState(.disconnected)
-        postNotification(body: message)
-        onError?(message)
+        postNotification(title: failure.title, body: failure.message)
+        onError?(failure)
     }
 
     private func stopHelper(completion: @escaping () -> Void) {
@@ -219,8 +277,11 @@ enum AppConstants {
             if running {
                 setState(.connected(ip: vpnIP() ?? ""))
             } else if process == nil {
-                setState(.disconnected)
-                postNotification(body: "VPN disconnected unexpectedly.")
+                // Session started elsewhere (e.g. the CLI); we have no output to diagnose.
+                report(VPNFailure(kind: .connectionLost, cause: networkAvailable ? .other : .network,
+                                  message: networkAvailable
+                                      ? "The VPN session ended unexpectedly. Reconnect to start a new one."
+                                      : "The network went away and the VPN session ended. Reconnect once you are back online."))
             }
         case .disconnected:
             if running { setState(.connected(ip: vpnIP() ?? "")) }
@@ -258,46 +319,100 @@ enum AppConstants {
         return nil
     }
 
-    private func postNotification(body: String) {
+    private func postNotification(title: String = AppConstants.appName, body: String) {
         let content = UNMutableNotificationContent()
-        content.title = AppConstants.appName
+        content.title = title
         content.body = body
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
     }
 }
 
 /// Turns openconnect/helper output into an actionable message.
+///
+/// Patterns are matched per line, and network problems are checked before
+/// credential ones, so a flaky connection is never reported as a bad profile.
 enum ConnectionDiagnosis {
-    static func message(status: Int32, log: [String], server: String) -> String {
-        let text = log.joined(separator: "\n").lowercased()
-        func has(_ needles: String...) -> Bool { needles.contains { text.contains($0) } }
+    private static func matcher(_ log: [String]) -> (_ needles: [String], _ also: [String]) -> Bool {
+        let lines = log.map { $0.lowercased() }
+        return { needles, also in
+            lines.contains { line in
+                needles.contains(where: line.contains) && (also.isEmpty || also.contains(where: line.contains))
+            }
+        }
+    }
 
-        if has("a password is required", "a terminal is required") {
-            return "The VPN helper is not authorized. Open Manage Profiles and save a profile to reinstall it."
+    private static let networkNeedles = [
+        "getaddrinfo", "failed to resolve", "nodename nor servname", "failed to connect to",
+        "connection refused", "network is unreachable", "network is down", "failed to open https connection",
+        "no route to host", "timed out", "connection reset", "broken pipe", "host is down",
+        "ssl connection failure", "failed to read from ssl socket", "failed to write to ssl socket",
+        "dead peer", "reconnect failed", "server closed connection", "unexpected eof",
+    ]
+
+    /// The connect attempt never produced a working session.
+    static func connectFailure(status: Int32, log: [String], server: String, networkAvailable: Bool) -> VPNFailure {
+        let has = matcher(log)
+        func failure(_ cause: VPNFailure.Cause, _ message: String) -> VPNFailure {
+            VPNFailure(kind: .connectFailed, cause: cause, message: message)
+        }
+
+        if has(["a password is required", "a terminal is required"], []) {
+            return failure(.helper, "The VPN helper is not authorized. Open Manage Profiles and save a profile to reinstall it.")
         }
         if let helperLine = log.last(where: { $0.hasPrefix("ethz-vpn-helper:") }) {
-            return String(helperLine.dropFirst("ethz-vpn-helper:".count)).trimmingCharacters(in: .whitespaces).capitalizedFirst
+            let text = String(helperLine.dropFirst("ethz-vpn-helper:".count)).trimmingCharacters(in: .whitespaces).capitalizedFirst
+            let lower = text.lowercased()
+            let cause: VPNFailure.Cause = lower.contains("otp secret") ? .otpSecret
+                : (lower.contains("password") || lower.contains("username") || lower.contains("realm")) ? .credentials
+                : .helper
+            return failure(cause, text)
         }
-        if has("login failed", "failed to obtain webvpn cookie", "authentication failed", "auth failed", "invalid credentials") {
-            return "Login failed. ETH rejected the username, WLAN password or OTP code. Check the profile, the realm, and that your Mac's clock is correct."
+        if !networkAvailable {
+            return failure(.network, "No internet connection. Connect to a network and try again.")
         }
-        if has("tokencode", "token secret", "otp") && has("fail", "invalid") {
-            return "The OTP secret could not be used to generate a code. Re-enter it in the profile."
+        if has(["getaddrinfo", "failed to resolve", "nodename nor servname"], []) {
+            return failure(.network, "Could not resolve \(server). Check your internet connection and the server name.")
         }
-        if has("getaddrinfo", "failed to resolve", "nodename nor servname") {
-            return "Could not resolve \(server). Check your internet connection and the server name."
+        if has(["certificate"], ["verify", "invalid", "fail"]) {
+            return failure(.server, "The server certificate for \(server) could not be verified. If you are on a hotel or captive-portal network, sign in to it first.")
         }
-        if has("failed to connect to", "connection refused", "network is unreachable", "failed to open https connection", "no route to host", "timed out") {
-            return "Could not reach \(server). Check your internet connection."
+        // openconnect's own messages for a secret it cannot turn into a code.
+        if has(["invalid software token seed", "failed to generate otp tokencode", "token secret"], ["invalid", "fail", "unable"]) {
+            return failure(.otpSecret, "The saved OTP secret is not usable for generating codes. Re-enter it in the profile.")
         }
-        if has("certificate") && has("verify", "invalid", "fail") {
-            return "The server certificate for \(server) could not be verified."
+        // A dropped request during login also ends in "failed to obtain webvpn cookie",
+        // so a network error anywhere in the attempt wins over a credentials verdict.
+        if has(networkNeedles, []) {
+            return failure(.network, "Could not reach \(server). The network may be unstable; check your connection and try again.")
         }
-        if has("vpnc-script", "failed to spawn script") || (has("script") && has("returned error")) {
-            return "Connected, but configuring the network failed (vpnc-script). Reinstall the helper from Manage Profiles."
+        if has(["login failed", "failed to obtain webvpn cookie", "authentication failed", "auth failed", "invalid credentials"], []) {
+            return failure(.credentials, "Login failed. ETH rejected the username, WLAN password or OTP code. Check the profile, the realm, and that your Mac's clock is correct.")
+        }
+        if has(["vpnc-script", "failed to spawn script"], []) || has(["script"], ["returned error"]) {
+            return failure(.helper, "Connected, but configuring the network failed (vpnc-script). Reinstall the helper from Manage Profiles.")
         }
         let last = log.last(where: { !$0.hasPrefix("Connecting [") }) ?? "no output"
-        return "openconnect exited with status \(status): \(last)"
+        return failure(.other, "openconnect exited with status \(status): \(last)")
+    }
+
+    /// An established session ended. The profile worked, so never blame it.
+    static func sessionLost(status: Int32, log: [String], server: String, networkAvailable: Bool) -> VPNFailure {
+        let has = matcher(log)
+        func lost(_ cause: VPNFailure.Cause, _ message: String) -> VPNFailure {
+            VPNFailure(kind: .connectionLost, cause: cause, message: message)
+        }
+
+        if !networkAvailable {
+            return lost(.network, "The network went away and the VPN session ended. Reconnect once you are back online.")
+        }
+        if has(["cookie", "session"], ["rejected", "expired", "terminated", "no longer valid", "idle timeout"]) {
+            return lost(.server, "ETH ended the VPN session (it expired or was closed by the server). Reconnect to start a new one.")
+        }
+        if has(networkNeedles, []) || has(["login failed", "failed to obtain webvpn cookie", "authentication failed"], []) {
+            // A re-login after a long outage can also fail; that is still a network drop, not a bad profile.
+            return lost(.network, "The connection to \(server) dropped, most likely because the network was interrupted. Reconnect once your connection is stable.")
+        }
+        return lost(.other, "The VPN session ended unexpectedly (openconnect exited with status \(status)). Reconnect to start a new one.")
     }
 }
 

@@ -211,10 +211,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - Alerts
 
-    private func showConnectionError(_ message: String) {
-        let choice = showAlert("Could not connect to ETHZ VPN", message, buttons: ["OK", "Manage Profiles", "Copy Log"])
-        if choice == .alertSecondButtonReturn { openProfiles() }
-        if choice == .alertThirdButtonReturn { copyLog() }
+    private func showConnectionError(_ failure: VPNFailure) {
+        // A dropped session is already announced by the notification and the menu
+        // status; a modal alert for every network blip would be noise.
+        guard failure.kind == .connectFailed else { return }
+        if failure.profileIsAtFault {
+            let choice = showAlert(failure.title, failure.message, buttons: ["OK", "Manage Profiles", "Copy Log"])
+            if choice == .alertSecondButtonReturn { openProfiles() }
+            if choice == .alertThirdButtonReturn { copyLog() }
+        } else {
+            let choice = showAlert(failure.title, failure.message, buttons: ["OK", "Try Again", "Copy Log"])
+            if choice == .alertSecondButtonReturn { vpn.connect() }
+            if choice == .alertThirdButtonReturn { copyLog() }
+        }
     }
 
     @discardableResult
