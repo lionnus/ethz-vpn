@@ -21,7 +21,7 @@ Not affiliated with or endorsed by ETH Zurich.
 
 ## Install
 
-1. Download `ETHZ VPN.dmg` from [Releases](https://github.com/lionnus/ethz-vpn/releases) and drag the app to `/Applications`.
+1. Download `ETHZ-VPN.dmg` from [Releases](https://github.com/lionnus/ethz-vpn/releases) and drag the app to `/Applications`.
 2. The app is not notarized, so remove the quarantine flag once:
    ```bash
    xattr -dr com.apple.quarantine "/Applications/ETHZ VPN.app"

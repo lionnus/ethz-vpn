@@ -1,22 +1,36 @@
 name: Release
 
+# Builds the DMG and attaches it to the GitHub release for the tag.
+# Runs when a release is published (also a draft whose tag already existed,
+# which never produces a tag push), or manually for an existing tag.
 on:
-  push:
-    tags:
-      - 'v*'
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to build and attach the DMG to (e.g. v2.0)'
+        required: true
 
 permissions:
   contents: write
+
+concurrency:
+  group: release-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
 
 jobs:
   build:
     runs-on: macos-latest
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
 
       - name: Install dependencies
         run: brew install openconnect dylibbundler
@@ -27,8 +41,15 @@ jobs:
       - name: Build and package
         run: make dist
 
-      - name: Create GitHub Release
+      - name: Check DMG
+        run: |
+          test -s dist/ETHZ-VPN.dmg
+          hdiutil verify dist/ETHZ-VPN.dmg
+
+      - name: Attach DMG to release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/ETHZ VPN.dmg
+          tag_name: ${{ env.TAG }}
+          files: dist/ETHZ-VPN.dmg
+          fail_on_unmatched_files: true
           generate_release_notes: true

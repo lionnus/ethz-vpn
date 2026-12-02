@@ -1,5 +1,6 @@
 APP_NAME   = ETHZ VPN
 APP_BUNDLE = $(HOME)/Applications/$(APP_NAME).app
+DMG_NAME   = ETHZ-VPN.dmg
 BINARY     = ETHZVPNMenuBar
 PKG_PATH   = MenuBar
 BUILD_DIR  = $(PKG_PATH)/.build/release
@@ -48,10 +49,15 @@ dist: bundle
 	mkdir -p dist
 	@# Ad-hoc codesign all binaries and the app bundle
 	codesign --force --deep -s - "$(APP_BUNDLE)"
-	@# Create DMG
-	hdiutil create -volname "$(APP_NAME)" -srcfolder "$(APP_BUNDLE)" \
-		-ov -format UDZO "dist/ETHZ VPN.dmg"
-	@echo "Created dist/ETHZ VPN.dmg"
+	@# Create DMG with the app and an Applications shortcut for drag-to-install
+	rm -rf dist/dmg "dist/$(DMG_NAME)"
+	mkdir -p dist/dmg
+	ditto "$(APP_BUNDLE)" "dist/dmg/$(APP_NAME).app"
+	ln -s /Applications dist/dmg/Applications
+	hdiutil create -volname "$(APP_NAME)" -srcfolder dist/dmg \
+		-ov -format UDZO "dist/$(DMG_NAME)"
+	rm -rf dist/dmg
+	@echo "Created dist/$(DMG_NAME)"
 
 uninstall:
 	rm -rf "$(APP_BUNDLE)"
