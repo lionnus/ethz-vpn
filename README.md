@@ -22,10 +22,16 @@ Not affiliated with or endorsed by ETH Zurich.
 ## Install
 
 1. Download `ETHZ-VPN.dmg` from [Releases](https://github.com/lionnus/ethz-vpn/releases) and drag the app to `/Applications`.
-2. The app is not notarized, so remove the quarantine flag once:
+2. The app is not notarized by Apple, so macOS blocks it the first time. Allow it once:
+   1. Open the app. macOS says it cannot verify it; click **Done** (not *Move to Trash*).
+   2. Open **System Settings → Privacy & Security** and scroll down to **Security**.
+   3. Next to *"ETHZ VPN" was blocked to protect your Mac*, click **Open Anyway**, then confirm with **Open Anyway** and your password or Touch ID.
+
+   Alternatively, remove the quarantine flag from the Terminal:
    ```bash
    xattr -dr com.apple.quarantine "/Applications/ETHZ VPN.app"
    ```
+   If macOS says the app *is damaged and can't be opened*, use the Terminal command; *Open Anyway* is not offered in that case.
 3. Open the app. The profiles window appears on first launch.
 
 ## Setup
@@ -70,6 +76,7 @@ Profiles are managed in the app. Connecting runs the app binary, since only it c
 ## Troubleshooting
 
 - **"Could not reach sslvpn.ethz.ch"** while other sites work: another VPN client may be holding routes. Quit it and retry.
+- **"Connection lost"** after it was working: the network dropped (Wi-Fi change, sleep, flaky connection) or ETH ended the session. Your profile is fine; reconnect once you are online.
 - **"Login failed"**: check the username, WLAN password, realm, and that your Mac's clock is set automatically (TOTP codes depend on it).
 - **Details**: *Copy Connection Log* in the menu, or
   `log show --last 10m --predicate 'subsystem == "com.dcamenisch.ethz-vpn-menubar"'`.
