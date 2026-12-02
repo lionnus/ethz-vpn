@@ -11,7 +11,32 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: ShellCheck
-        run: shellcheck ethz-vpn.sh MenuBar/Sources/ETHZVPNMenuBar/Resources/ethz-vpn-helper
+        run: shellcheck ethz-vpn.sh scripts/version.sh MenuBar/Sources/ETHZVPNMenuBar/Resources/ethz-vpn-helper
+
+  versions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: App version comes only from git tags
+        run: |
+          short=$(sed -n '/CFBundleShortVersionString/{n;s/.*<string>\(.*\)<\/string>.*/\1/p;}' Info.plist)
+          build=$(sed -n '/<key>CFBundleVersion</{n;s/.*<string>\(.*\)<\/string>.*/\1/p;}' Info.plist)
+          if [ "$short" != 0.0.0 ] || [ "$build" != 0 ]; then
+            echo "::error file=Info.plist::Do not edit the version in Info.plist; tag a release (vX.Y.Z) instead."
+            exit 1
+          fi
+          scripts/version.sh
+      - name: Helper version matches the app's expectation
+        run: |
+          helper=$(sed -n 's/^readonly HELPER_VERSION=\([0-9]*\)$/\1/p' MenuBar/Sources/ETHZVPNMenuBar/Resources/ethz-vpn-helper)
+          app=$(sed -n 's/.*static let expectedVersion = "\([0-9]*\)".*/\1/p' MenuBar/Sources/ETHZVPNMenuBar/PrivilegedHelper.swift)
+          echo "helper=$helper app=$app"
+          if [ -z "$helper" ] || [ "$helper" != "$app" ]; then
+            echo "::error::HELPER_VERSION in ethz-vpn-helper ($helper) and PrivilegedHelper.expectedVersion ($app) differ."
+            exit 1
+          fi
 
   build:
     runs-on: macos-latest

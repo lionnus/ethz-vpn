@@ -8,10 +8,11 @@
     <string>ETHZ VPN</string>
     <key>CFBundleDisplayName</key>
     <string>ETHZ VPN</string>
+    <!-- Placeholders: `make bundle` stamps both from the git tag (scripts/version.sh). -->
     <key>CFBundleVersion</key>
-    <string>6</string>
+    <string>0</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.0</string>
+    <string>0.0.0</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleExecutable</key>

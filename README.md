@@ -85,6 +85,15 @@ make dist                # signed DMG in dist/
 
 With only the Command Line Tools installed (no Xcode), point the build at an SDK whose SwiftUI macros ship with them, e.g. `SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk make install`.
 
+## Releasing
+
+Versions follow [semantic versioning](https://semver.org) and live only in git tags (`vMAJOR.MINOR.PATCH`, optionally `-beta.1` etc.). Nothing in the repo is bumped by hand: `Info.plist` holds placeholders, and the build stamps the version from the tag and the build number from the commit count.
+
+1. Create a release on GitHub with a new tag such as `v2.1.0` and publish it.
+2. The Release workflow checks the tag is valid semver and newer than every earlier release, builds the app, verifies the stamped version and attaches `ETHZ-VPN.dmg`. Tags with a `-suffix` are marked as pre-releases.
+
+To rebuild the DMG for an existing tag, run the Release workflow manually from the Actions tab. `make version` shows what a local build would be stamped with.
+
 ## Uninstall
 
 ```bash

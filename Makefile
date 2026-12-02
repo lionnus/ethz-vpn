@@ -1,12 +1,19 @@
 APP_NAME   = ETHZ VPN
 APP_BUNDLE = $(HOME)/Applications/$(APP_NAME).app
 DMG_NAME   = ETHZ-VPN.dmg
+# Version and build number come from git tags; the release workflow passes them in.
+VERSION_INFO := $(shell scripts/version.sh 2>/dev/null)
+VERSION      ?= $(or $(word 1,$(VERSION_INFO)),0.0.0)
+BUILD_NUMBER ?= $(or $(word 2,$(VERSION_INFO)),0)
 BINARY     = ETHZVPNMenuBar
 PKG_PATH   = MenuBar
 BUILD_DIR  = $(PKG_PATH)/.build/release
 RESOURCES_DIR = $(PKG_PATH)/Sources/ETHZVPNMenuBar/Resources
 
-.PHONY: build bundle install uninstall clean fetch-openconnect dist
+.PHONY: build bundle install uninstall clean fetch-openconnect dist version
+
+version:
+	@echo "$(VERSION) ($(BUILD_NUMBER))"
 
 fetch-openconnect:
 	@echo "Bundling openconnect from Homebrew installation..."
@@ -36,6 +43,11 @@ bundle: build
 	mkdir -p "$(APP_BUNDLE)/Contents/Resources"
 	cp "$(BUILD_DIR)/$(BINARY)" "$(APP_BUNDLE)/Contents/MacOS/$(BINARY)"
 	cp Info.plist "$(APP_BUNDLE)/Contents/Info.plist"
+	/usr/libexec/PlistBuddy \
+		-c "Set :CFBundleShortVersionString $(VERSION)" \
+		-c "Set :CFBundleVersion $(BUILD_NUMBER)" \
+		"$(APP_BUNDLE)/Contents/Info.plist"
+	@echo "Version $(VERSION) ($(BUILD_NUMBER))"
 	cp AppIcon.icns "$(APP_BUNDLE)/Contents/Resources/AppIcon.icns"
 	cp -R "$(RESOURCES_DIR)/." "$(APP_BUNDLE)/Contents/Resources/"
 	rm -f "$(APP_BUNDLE)/Contents/Resources/.gitkeep"

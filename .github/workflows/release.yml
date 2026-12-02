@@ -31,6 +31,15 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: refs/tags/${{ env.TAG }}
+          fetch-depth: 0  # full history and tags for the version checks and build number
+
+      - name: Check version tag
+        run: |
+          info=$(scripts/version.sh check "$TAG")
+          read -r VERSION BUILD_NUMBER <<<"$info"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
+          echo "Releasing $VERSION (build $BUILD_NUMBER) from $TAG"
 
       - name: Install dependencies
         run: brew install openconnect dylibbundler
@@ -39,12 +48,15 @@ jobs:
         run: make fetch-openconnect
 
       - name: Build and package
-        run: make dist
+        run: make dist VERSION="$VERSION" BUILD_NUMBER="$BUILD_NUMBER"
 
       - name: Check DMG
         run: |
           test -s dist/ETHZ-VPN.dmg
           hdiutil verify dist/ETHZ-VPN.dmg
+          plist="$HOME/Applications/ETHZ VPN.app/Contents/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")" = "$VERSION"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")" = "$BUILD_NUMBER"
 
       - name: Attach DMG to release
         uses: softprops/action-gh-release@v2
@@ -52,4 +64,5 @@ jobs:
           tag_name: ${{ env.TAG }}
           files: dist/ETHZ-VPN.dmg
           fail_on_unmatched_files: true
+          prerelease: ${{ contains(env.TAG, '-') }}
           generate_release_notes: true
